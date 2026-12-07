@@ -10,7 +10,9 @@ import time
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
-from . import brain, config, orders, store, tiktok
+import os
+
+from . import brain, config, flow, orders, store, tiktok
 from .phone import extract_phones
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -172,6 +174,9 @@ async def answer(business_id: str, conv_id: str):
         return
     hist = [{"role": r["role"], "text": r["text"]} for r in store.history(conv_id)]
     catalog = config.load_catalog()
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        await answer_scripted(business_id, conv, hist, catalog)
+        return
     out = await brain.think(hist, catalog)
 
     # merge extracted fields; phone is validated in code, not trusted from the model
@@ -201,4 +206,34 @@ async def answer(business_id: str, conv_id: str):
         payload = orders.build_payload(conv, state, catalog)
         oid = store.create_order(conv_id, payload)
         log.info("order %s created for %s", oid, conv_id)
+        await orders.push(oid, payload)
+
+
+async def answer_scripted(business_id: str, conv: dict, hist: list[dict], catalog: dict):
+    """Free mode (no AI key): fixed Darija questions, one step per customer message batch."""
+    conv_id = conv["conversation_id"]
+    state = conv["state"]
+    # feed every unanswered customer message (they may have sent several)
+    pending = []
+    for h in reversed(hist):
+        if h["role"] != "user":
+            break
+        pending.insert(0, h["text"])
+    reply, complete = "", False
+    for text in pending or [""]:
+        reply, done = flow.step(state, text, catalog)
+        complete = complete or done
+    store.save_state(conv_id, state)
+    if reply:
+        _recent_bot_texts.setdefault(conv_id, []).append((time.time(), reply))
+        mid = await tiktok.send_text(business_id, conv_id, reply)
+        store.add_message(mid, conv_id, "assistant", reply)
+    store.mark_answered(conv_id)
+    if complete:
+        state["items"] = [{"product": state["product"], "color": state.get("color") or "",
+                           "size": state.get("size") or "", "quantity": state.get("quantity") or 1}]
+    if complete and orders.ready(state):
+        payload = orders.build_payload(conv, state, catalog)
+        oid = store.create_order(conv_id, payload)
+        log.info("order %s created for %s (scripted)", oid, conv_id)
         await orders.push(oid, payload)
