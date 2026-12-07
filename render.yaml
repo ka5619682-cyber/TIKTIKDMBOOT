@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: tiktok-dm-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: TIKTOK_APP_ID
+        sync: false
+      - key: TIKTOK_APP_SECRET
+        sync: false
+      - key: PUBLIC_URL
+        sync: false
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: ORDER_WEBHOOK_URL
+        sync: false
+      - key: DATA_DIR
+        value: /tmp/data
